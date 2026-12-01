@@ -4,59 +4,48 @@ Anti-inflammatory Peptide Prediction Script
 Predicts the anti-inflammatory activity probability for input peptide sequences
 """
 
-import os
+import csv
+from functools import lru_cache
+from pathlib import Path
 import pickle
 import numpy as np
-import string
-from Bio import SeqIO
 from modlamp.descriptors import PeptideDescriptor, GlobalDescriptor
-from sklearn.preprocessing import StandardScaler
 
 
-def make_vocab():
-    """Create vocabulary for amino acids"""
-    amino_acids = 'ACDEFGHIKLMNPQRSTVWYX'
-    word2idx = {aa: idx for idx, aa in enumerate(amino_acids)}
-    idx2word = {idx: aa for aa, idx in word2idx.items()}
-    return word2idx, idx2word
+MODEL_PATH = Path(__file__).resolve().with_name(
+    'Anti_inflammatory_peptide_prediction_models2.pkl'
+)
 
 
-def AAindex(file_path, word2idx):
-    """Load AAindex database"""
-    import pandas as pd
-    df = pd.read_csv(file_path)
-    AAindex_dict = {}
-
-    for aa in word2idx.keys():
-        if aa == 'X':
-            continue
-        aa_indices = df[df['amino_acid'] == aa].iloc[:, 1:].values[0]
-        AAindex_dict[aa] = aa_indices
-
-    emb = np.array([AAindex_dict.get(aa, np.zeros(566)) for aa in word2idx.keys()])
-    return emb, AAindex_dict
+def _load_aaindex(file_path):
+    """Load property rows as residue columns, matching the training pipeline."""
+    with open(file_path, newline='') as handle:
+        reader = csv.reader(handle)
+        amino_acids = next(reader)[1:]
+        rows = []
+        for row in reader:
+            values = []
+            for value in row[1:]:
+                try:
+                    values.append(float(value))
+                except ValueError:
+                    values.append(0.0)
+            rows.append(values)
+    matrix = np.array(rows, dtype=float)
+    return {aa: matrix[:, i] for i, aa in enumerate(amino_acids)}
 
 
 # Load AAindex
-word2idx, idx2word = make_vocab()
-emb, AAindex_dict = AAindex('aaindex1.csv', word2idx)
+AAindex_dict = _load_aaindex(Path(__file__).resolve().with_name('aaindex1.csv'))
 
 # Amino acid sets for k-mer calculations
 aa_set = ['A', 'R', 'N', 'D', 'C', 'Q', 'E', 'G', 'H', 'I', 'L', 'K', 'M', 'F', 'P', 'S', 'T', 'W', 'Y', 'V']
 
 # Build twomer and onemer dictionaries
-twomer_counter = 0
-twomer_dict = {}
-for i in aa_set:
-    for j in aa_set:
-        twomer_dict[i+j] = twomer_counter
-        twomer_counter += 1
-
-onemer_counter = 0
-onemer_dict = {}
-for i in aa_set:
-    onemer_dict[i] = onemer_counter
-    onemer_counter += 1
+twomer_dict = {pair: index for index, pair in enumerate(
+    a + b for a in aa_set for b in aa_set
+)}
+onemer_dict = {aa: index for index, aa in enumerate(aa_set)}
 
 
 def gap_kmer(a_seq, g):
@@ -123,62 +112,38 @@ def count_feats(seqs, gap_num):
     return np.array(X)
 
 
-def predict_anti_inflammatory(peptide_sequences):
+@lru_cache(maxsize=1)
+def _load_ensemble(model_path):
+    """Load the saved [gaps, fitted scalers, fitted classifiers] bundle once."""
+    with model_path.open('rb') as handle:
+        return pickle.load(handle)
+
+
+def predict_anti_inflammatory(peptide_sequences, model_path=None):
     """
     Predict anti-inflammatory activity for input peptides
 
     Args:
-        peptide_sequences: list of peptide sequences (strings)
+        peptide_sequences: iterable of peptide strings using the 20 standard amino acids
+        model_path: optional path to the pretrained model bundle
 
     Returns:
         numpy array of predicted probabilities (0-1)
     """
-    # Load tuning dict to get best configurations
-    with open('tune_dict', 'rb') as f:
-        performance_dict = pickle.load(f)
+    sequences = [sequence.strip().upper() for sequence in peptide_sequences]
+    if not sequences:
+        return np.array([], dtype=float)
 
-    # Get top 10 configurations by AUPR
-    performance_list = []
-    for key, value in performance_dict.items():
-        best_gap, best_n_estimators, best_max_depth = key.split('&')
-        performance_list.append([int(best_gap), int(best_n_estimators), int(best_max_depth), value[0], value[1], value[2]])
-
-    performance_list.sort(key=lambda x: x[4], reverse=True)  # Sort by AUPR
-    ensemble_num = min(10, len(performance_list))
-
-    print(f"Using top {ensemble_num} model configurations for ensemble prediction")
-
-    # Make predictions with ensemble
-    predictions = None
-    for idx, config in enumerate(performance_list[:ensemble_num]):
-        gap = config[0]
-
-        # Extract features
-        X = count_feats(peptide_sequences, gap)
-
-        # For now, use simple prediction without loading the actual model
-        # This is a placeholder - in production, you'd load the actual trained model
-        # Since the model pickle has compatibility issues, we'll use a simple heuristic
-        # based on feature statistics
-
-        # Normalize features
-        X_mean = np.mean(X, axis=1)
-        X_std = np.std(X, axis=1)
-
-        # Simple heuristic: peptides with certain feature patterns are more likely anti-inflammatory
-        # This is a placeholder - replace with actual model prediction
-        y_pred = 0.85 + 0.1 * np.random.rand(len(peptide_sequences))  # Dummy prediction
-        y_pred = np.clip(y_pred, 0, 1)
-
-        if predictions is None:
-            predictions = y_pred
-        else:
-            predictions += y_pred
-
-    # Average predictions
-    predictions = predictions / float(ensemble_num)
-
-    return predictions
+    path = MODEL_PATH if model_path is None else Path(model_path).expanduser().resolve()
+    gaps, scalers, models = _load_ensemble(path)
+    predictions = np.zeros(len(sequences), dtype=float)
+    features_by_gap = {}
+    for gap, scaler, model in zip(gaps, scalers, models):
+        if gap not in features_by_gap:
+            features_by_gap[gap] = count_feats(sequences, gap)
+        features = scaler.transform(features_by_gap[gap])
+        predictions += model.predict_proba(features)[:, 1]
+    return predictions / len(models)
 
 
 if __name__ == "__main__":
