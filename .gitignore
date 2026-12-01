@@ -1,0 +1,6 @@
+
+__pycache__/
+.pytest_cache/
+Anti_inflammatory_peptide_prediction_models2.pkl
+Anti_inflammatory_peptide_prediction_models2.pkl.part*
+.venv

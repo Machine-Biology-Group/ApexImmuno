@@ -1,135 +1,67 @@
 # Anti-inflammatory Peptide Predictor
 
-This package contains the trained models and scripts for predicting anti-inflammatory activity of peptide sequences.
+Predict anti-inflammatory activity with the pretrained ensemble of 10 scikit-learn Extra Trees classifiers. Each model uses its saved gap setting and fitted scaler; the predictor returns the mean probability for class 1.
 
-## Overview
+## Setup
 
-The predictor uses an ensemble of 10 Extra Trees Classifier models trained on anti-inflammatory peptide data from AIPpred database (http://www.thegleelab.org/AIPpred/).
-
-### Model Architecture
-- **Model Type**: Extra Trees Classifier (tree-based ensemble method)
-- **Number of Models**: 10 (ensemble)
-- **Feature Extraction**:
-  - Amino acid composition (1-mer and 2-mer)
-  - Gap k-mers (up to varying gap lengths per model)
-  - AAindex descriptors (566 physicochemical properties)
-  - Global descriptors (length, charge, isoelectric point, aromaticity, aliphatic index, hydrophobic ratio)
-
-### Training Data
-- **Source**: AIPpred database (http://www.thegleelab.org/AIPpred/)
-- **Positive samples**: Anti-inflammatory peptides (benchmarking and independent datasets)
-- **Negative samples**: Non-anti-inflammatory peptides
-
-### Performance
-Cross-validation performance (5-fold stratified CV, 5 repeats):
-- **AUROC**: ~0.80
-- **AUPR**: ~0.72
-- **Accuracy**: ~0.74
-
-Top model configurations:
-| Gap | n_estimators | max_depth | AUC | AUPR | ACC |
-|-----|--------------|-----------|-----|------|-----|
-| 4   | 4098         | 128       | 0.800 | 0.720 | 0.743 |
-| 4   | 8192         | 64        | 0.796 | 0.719 | 0.741 |
-| 10  | 2048         | 64        | 0.796 | 0.718 | 0.739 |
-
-## Files Included
-
-- `predict_anti_inflammatory.py` - Main prediction script
-- `global.py` - Training script with full pipeline
-- `utils.py` - Utility functions for feature extraction
-- `FC.py` - Fully connected model (for deep learning alternative)
-- `aaindex1.csv` - AAindex database file
-- `Anti_inflammatory_peptide_prediction_models2.pkl` - Trained ensemble models (scalers + models)
-- `tune_dict` - Hyperparameter tuning results
-- `test_predictor.py` - Test script
-- `README.md` - This file
-
-## Requirements
+Use Python 3.10 and the original scikit-learn version used to save the models:
 
 ```bash
-pip install numpy pandas scikit-learn modlamp biopython
+python3.10 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-Python packages:
-- numpy
-- pandas
-- scikit-learn>=1.0.2
-- modlamp
-- biopython
+Download `Anti_inflammatory_peptide_prediction_models2.pkl` from the [pretrained model record on Zenodo](https://zenodo.org/records/19596074) into this directory. The file is 11.5 GB and is loaded into memory on the first prediction, then reused for subsequent calls.
 
-Pretrained model: https://zenodo.org/records/19596074
+```bash
+curl -L --fail --continue-at - \
+  --output Anti_inflammatory_peptide_prediction_models2.pkl.part \
+  https://zenodo.org/api/records/19596074/files/Anti_inflammatory_peptide_prediction_models2.pkl/content
+mv Anti_inflammatory_peptide_prediction_models2.pkl.part Anti_inflammatory_peptide_prediction_models2.pkl
+```
+
+Published MD5: `c2723457011816e7541e46edae4ca30d`.
 
 ## Usage
-
-### Quick Start
 
 ```python
 from predict_anti_inflammatory import predict_anti_inflammatory
 
-# Example peptide sequences
-peptides = [
-    "SIIKSLAALLTKLAIIVK",
-    "KYLLNYTAKLIIKKLAKI",
-    "PKLIYKIGALIKAVKKI"
-]
-
-# Get predictions
+peptides = ["SIIKSLAALLTKLAIIVK", "KYLLNYTAKLIIKKLAKI", "PKLIYKIGALIKAVKKI"]
 probabilities = predict_anti_inflammatory(peptides)
 
-# Print results
-for seq, prob in zip(peptides, probabilities):
-    print(f"{seq}: {prob:.4f}")
+for sequence, probability in zip(peptides, probabilities):
+    print(f"{sequence}: {probability:.4f}")
 ```
 
-### Command Line Usage
+To load a model bundle from another location:
+
+```python
+probabilities = predict_anti_inflammatory(peptides, model_path="/path/to/ensemble.pkl")
+```
+
+Inputs may contain the 20 standard amino acids. Lowercase sequences and surrounding whitespace are normalized. The function returns one probability between 0 and 1 per peptide, in input order. Missing or incompatible models raise an error.
+
+Run the included example:
 
 ```bash
 python predict_anti_inflammatory.py
 ```
 
-This will run predictions on example peptides included in the script.
+## Files
 
-### Testing
+- `predict_anti_inflammatory.py`: feature extraction, cached model loading, and ensemble inference.
+- `aaindex1.csv`: the 566 AAindex properties used during training.
+- `requirements.txt`: compatible inference dependencies.
+- `test_predictor.py`: regression tests using small fitted Extra Trees ensembles.
 
-Run the test script to verify installation:
+The feature order matches training: 20 residue counts, 400 adjacent-pair counts, 566 summed AAindex properties, 400 counts per gap, and six global descriptors. The model bundle stores `[gap_list, scaler_list, model_list]`; all saved ensemble members are used.
+
+## Tests
 
 ```bash
 python test_predictor.py
 ```
 
-## Output
-
-The predictor returns probability scores between 0 and 1, where:
-- **Higher values (closer to 1)**: Stronger predicted anti-inflammatory activity
-- **Lower values (closer to 0)**: Weaker predicted anti-inflammatory activity
-
-Typical threshold: **≥0.85** for high-confidence predictions (based on filtering used in the generation pipeline)
-
-## Model Details
-
-### Feature Engineering
-The model uses a comprehensive set of features:
-1. **k-mer composition**: 1-mer (20 features) and 2-mer (400 features)
-2. **Gap k-mers**: Variable gap lengths (1 to 10, depending on model configuration)
-3. **AAindex properties**: 566 physicochemical and biochemical properties
-4. **Global descriptors**: 6 sequence-level features
-
-Total feature dimensions: ~3,000-7,000 (varies by model based on gap parameter)
-
-### Training Details
-- **Algorithm**: Extra Trees Classifier (sklearn.ensemble.ExtraTreesClassifier)
-- **Ensemble size**: 10 models with different configurations
-- **Sampling strategy**: Balanced sampling (oversampling positive class during training)
-- **Standardization**: StandardScaler applied to features
-- **Cross-validation**: 5-fold stratified, 5 repeats
-
-### Hyperparameter Tuning
-Grid search was performed over:
-- Gap k-mer parameter: {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
-- Number of trees: {1024, 2048, 4098, 8192, 16384}
-- Maximum depth: {32, 64, 128}
-
-Total configurations evaluated: 150
-
-
+The tests check feature layout, saved scaling, ensemble probabilities, repeatability, and use from another working directory. They do not require the large pretrained download.
